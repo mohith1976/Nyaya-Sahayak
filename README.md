@@ -13,7 +13,7 @@
 - **Cross-Encoder Reranker**: Re-scores the top-15 hybrid chunks using **`cross-encoder/ms-marco-MiniLM-L-6-v2`** down to the **top-5** highest-precision chunks before LLM synthesis.
 - **Strict Grounding & Traceable Citations**: Powered by **Azure OpenAI (`gpt-5-mini`)**, answering exclusively from retrieved statutory context with exact Act/Section citations, inline **`filename` + `Chunk #`** tags, and a **Sources Retrieved** summary.
 - **Redis Caching & Session Memory**: Caches responses (`1h` TTL), isolates per-conversation history (`24h` TTL), and tracks query rewrite retries.
-- **Full-Stack Legal Workspace**: React + TypeScript + Tailwind/Shadcn UI with JWT authentication, Markdown rendering, **Covered Topics** banner, and LLM auto-generated conversation titles.
+- **Full-Stack Legal Workspace**: React + TypeScript + Tailwind/Shadcn UI with JWT authentication, Markdown rendering, **Covered Topics** banner, LLM auto-generated conversation titles, and a visual **Knowledge Base Pipeline (`/pipeline`)** page to download Acts, run OCR/chunking/indexing, or **Upload & Auto-Index custom PDFs** with live logs and BM25 hot-reload.
 
 ---
 
@@ -90,6 +90,7 @@ docker compose up -d --build
 
 ### 4. Access & Verify
 - **Frontend UI**: http://localhost:3000
+- **Knowledge Base Pipeline UI**: http://localhost:3000/pipeline *(run Download / Preprocess / Index or Upload & Auto-Index custom PDFs visually)*
 - **Backend API & Swagger Docs**: http://localhost:8000 | http://localhost:8000/docs
 - **MongoDB**: `localhost:27019`
 - **Redis**: `localhost:6380`

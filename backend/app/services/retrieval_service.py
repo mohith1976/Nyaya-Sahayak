@@ -96,6 +96,10 @@ class ConversationalRAGSystem:
             logger.warning("Hybrid retriever init failed (%s); falling back to dense retriever.", e)
             return self.dense_retriever
 
+    def refresh_indexes(self) -> None:
+        """Refresh BM25 + Hybrid retriever over ChromaDB without reloading heavy models."""
+        self.retriever = self._init_hybrid_retriever()
+
     def _init_redis(self) -> Optional[redis.Redis]:
         """Initialize Redis client for response caching, session history, and retry tracking."""
         redis_url = os.getenv("REDIS_URL", "redis://redis:6379/0")

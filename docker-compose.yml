@@ -71,8 +71,8 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      # Mount vector store directory and chroma_db
-      - ./vector-store:/app/vector-store:ro
+      # Mount vector store directory (rw for UI-driven ingestion) and chroma_db
+      - ./vector-store:/app/vector-store
       - ./backend/chroma_db:/app/chroma_db
     networks:
       - app-network

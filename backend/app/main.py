@@ -4,6 +4,7 @@ from app.routes.auth_routes import auth_routes
 from app.routes.conversation_routes import conversation_routes
 from app.routes.message_routes import message_routes
 from app.routes.chat_routes import chat_routes
+from app.routes.pipeline_routes import router as pipeline_routes
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
 
@@ -22,6 +23,7 @@ app.include_router(auth_routes)
 app.include_router(conversation_routes)
 app.include_router(message_routes)
 app.include_router(chat_routes)
+app.include_router(pipeline_routes)
 
 app.add_middleware(
     CORSMiddleware,

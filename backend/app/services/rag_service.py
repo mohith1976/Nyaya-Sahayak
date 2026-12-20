@@ -17,6 +17,21 @@ def get_rag_system():
                 _rag_system = ConversationalRAGSystem()
     return _rag_system
 
+def reload_rag_system():
+    """Hot-reload BM25 + ChromaDB index and flush Redis cache without reloading models."""
+    global _rag_system
+    with _rag_lock:
+        if _rag_system is None:
+            _rag_system = ConversationalRAGSystem()
+        else:
+            if _rag_system.redis_client is not None:
+                try:
+                    _rag_system.redis_client.flushdb()
+                except Exception:
+                    pass
+            _rag_system.refresh_indexes()
+    return _rag_system
+
 def get_executor():
     global _executor
     if _executor is None:

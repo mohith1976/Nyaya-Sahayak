@@ -18,6 +18,14 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 RUN pip install --no-cache-dir langchain-chroma langchain-huggingface redis rank-bm25
 
+# Install document ingestion & OCR pipeline dependencies
+RUN apt-get update && apt-get install -y \
+    tesseract-ocr \
+    tesseract-ocr-hin \
+    poppler-utils \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir beautifulsoup4 cloudscraper pymupdf pytesseract pdf2image lingua-language-detector python-multipart
+
 # Copy application code
 COPY . .
 

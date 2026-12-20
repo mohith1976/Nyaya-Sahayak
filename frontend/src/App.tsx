@@ -10,6 +10,7 @@ import Register from "./components/Register";
 import Chat from "./components/Chat";
 import Profile from "./components/Profile";
 import Help from "./pages/Help";
+import Pipeline from "./pages/Pipeline";
 import Privacy from "./pages/Privacy";
 import Terms from "./pages/Terms";
 import Contact from "./pages/Contact";
@@ -44,6 +45,7 @@ const AppRoutes = () => {
       </Route>
       <Route path="/chat/new" element={<ProtectedRoute><Chat /></ProtectedRoute>} />
       <Route path="/chat/:conversationId" element={<ProtectedRoute><Chat /></ProtectedRoute>} />
+      <Route path="/pipeline" element={<ProtectedRoute><Pipeline /></ProtectedRoute>} />
       <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
       <Route path="/help" element={<Help />} />
       <Route path="/contact" element={<Contact />} />

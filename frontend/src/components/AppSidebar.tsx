@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Plus, Search, Settings, HelpCircle, Shield, FileText, Mail, LogOut, User, MoreVertical, Trash2, Pencil } from 'lucide-react';
+import { Plus, Search, Settings, HelpCircle, Shield, FileText, Mail, LogOut, User, MoreVertical, Trash2, Pencil, Database } from 'lucide-react';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -200,8 +200,16 @@ const AppSidebar = () => {
           )}
         </div>
 
-        {/* Settings Button */}
-        <div className="p-4 border-t border-sidebar-border">
+        {/* Bottom Navigation */}
+        <div className="p-4 border-t border-sidebar-border space-y-2">
+          <Button
+            onClick={() => navigate('/pipeline')}
+            variant="secondary"
+            className="w-full justify-start gap-2 bg-background hover:bg-sidebar-accent/50 text-sidebar-accent-foreground"
+          >
+            <Database size={16} />
+            Knowledge Base
+          </Button>
           <Button
             onClick={() => setShowSettings(true)}
             variant="secondary"

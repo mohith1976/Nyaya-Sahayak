@@ -68,8 +68,9 @@ flowchart TD
   - `conversation_routes.py` / `conversation_controller.py`: CRUD for conversations
   - `message_routes.py` / `message_controller.py`: Fetch messages by conversation
   - `chat_routes.py` / `chat_controller.py`: `POST /chat/` and `POST /chat/stream` (passes `conversationId` + `chat_history` to `rag_service`, persists user/AI messages & sources, and triggers LLM title generation on the first message).
+  - `pipeline_routes.py` / `services/pipeline_service.py`: `GET /pipeline/status`, `POST /pipeline/download`, `POST /pipeline/preprocess`, `POST /pipeline/index`, and `POST /pipeline/upload` (single-PDF upload + extraction + chunking + ChromaDB append + BM25 hot-reload).
 - **`services/rag_service.py`**:
-  - Thread-safe `threading.Lock()` singleton for `ConversationalRAGSystem` (prevents concurrent ChromaDB initialization races).
+  - Thread-safe `threading.Lock()` singleton for `ConversationalRAGSystem` and `reload_rag_system()` (calls `refresh_indexes()` to refresh BM25 + flush Redis cache in seconds without reloading heavy models).
   - `ThreadPoolExecutor(max_workers=4)` for non-blocking RAG execution.
   - Token-level streaming (`re.findall(r'\S+[ \t]*|\n+', answer)`) preserving all Markdown newlines.
 - **`services/retrieval_service.py`**:
@@ -82,6 +83,7 @@ flowchart TD
   - Custom `FormattedMessage` Markdown renderer for `###` headings, bullet lists, `**bold**`, `*italics*`, and inline `` `source` `` code pills.
   - Dynamic conversation header displaying the LLM-generated title and refreshing sidebar state after the first message.
 - **`components/AppSidebar.tsx`**: Conversation history list, search, and `+ New Chat`.
+- **`pages/Pipeline.tsx`**: Visual **Knowledge Base Pipeline** page (`/pipeline`, accessible from the sidebar) showing live corpus stats (`downloaded_pdfs`, `processed_documents`, `indexed_chunks`), controls for Download / Preprocess / Index, **Upload & Auto-Index PDF**, progress bar, and live streaming logs.
 - **`components/Landing.tsx`, `Login.tsx`, `Register.tsx`, `Profile.tsx` & `pages/Help.tsx`, `Terms.tsx`**: Complete Nyaya Sahayak branded user flow.
 - **`hooks/ConversationsContext.tsx` & `useAuth.tsx`**: Auth state, conversation CRUD, and SSE stream reader.
 
@@ -138,9 +140,9 @@ The vector database (`backend/chroma_db`, collection `indian_law_acts`) currentl
    - Embeds each chunk into a **384-dimensional normalized vector** using `sentence-transformers/all-MiniLM-L6-v2` (CPU-optimized, cosine similarity).
    - Inserts into ChromaDB (`collection_name="indian_law_acts"`) in batches of `500` chunks and saves `chroma_db/metadata_summary.json`.
 
-### 6.1 Modularity & Custom PDF Ingestion (Current Scope)
-- **Is the pipeline generic for custom PDFs?** **Yes, at the batch-pipeline level.** Dropping any English or Hindi PDF into `vector-store/pdfs_preprocessing/acts_pdf/` and running `pdf_processor.py` → `vector_store_creator.py` automatically detects language, runs PyMuPDF or Tesseract OCR fallback, cleans, chunks (`2000/500`), embeds (`all-MiniLM-L6-v2`), and stores it in `chroma_db`.
-- **Current Limitation (No Live UI Upload Yet)**: Ingestion is currently a **Dockerized batch CLI pipeline**, not a live `/upload` API/UI endpoint. Adding a real-time PDF upload endpoint in FastAPI that ingests into ChromaDB and refreshes the in-memory BM25 index is a planned enhancement.
+### 6.1 Modularity & Live Knowledge Base Pipeline (`/pipeline`)
+- **UI-Driven Ingestion & Custom PDF Upload**: From the **Knowledge Base** page (`/pipeline`), users can trigger `download_acts.py`, `pdf_processor.py`, and `vector_store_creator.py` visually with live progress and streaming logs, or click **Upload & Auto-Index PDF** to upload any custom `.pdf`.
+- **Single-PDF Fast Path**: `POST /pipeline/upload` extracts text (PyMuPDF or Tesseract OCR fallback), cleans, chunks (`2000/500`), embeds (`all-MiniLM-L6-v2`), appends directly to ChromaDB, and runs `refresh_indexes()` to hot-reload BM25 and flush Redis cache in seconds without restarting the backend.
 
 ---
 
