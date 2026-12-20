@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+motor
+pydantic
+passlib[bcrypt]
+python-jose
+langchain
+langchain-classic
+langchain-community
+langchain-openai
+chromadb
+sentence-transformers
+python-dotenv
+pydantic[email]

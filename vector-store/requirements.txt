@@ -1,0 +1,15 @@
+beautifulsoup4
+requests
+cloudscraper
+pytesseract
+pdf2image
+pymupdf
+lingua-language-detector
+langchain
+langchain-community
+langchain-chroma
+langchain-huggingface
+sentence-transformers
+chromadb
+tqdm
+python-dotenv
