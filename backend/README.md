@@ -1,6 +1,6 @@
 # Indian Law Acts RAG Chatbot API
 
-A FastAPI-based backend for a Retrieval-Augmented Generation (RAG) chatbot focused on Indian Law Acts. The API leverages vector search (ChromaDB), Google Gemini LLM, and LangChain to provide context-aware, conversational answers based on legal documents.
+A FastAPI-based backend for a Retrieval-Augmented Generation (RAG) chatbot focused on Indian Law Acts. The API uses ChromaDB, BM25, Azure OpenAI, LangChain and LangGraph to provide context-aware, conversational answers based on legal documents.
 
 ---
 
@@ -12,8 +12,8 @@ A FastAPI-based backend for a Retrieval-Augmented Generation (RAG) chatbot focus
 - **Messages**: Send, retrieve, and delete messages within conversations.
 - **Chatbot**: Ask questions and receive contextually relevant answers using RAG.
 - **Streaming**: Stream chatbot responses for real-time interaction.
-- **Vector Search**: Uses ChromaDB for document retrieval.
-- **LLM Integration**: Google Gemini for answer generation.
+- **Hybrid Search**: BM25, dense ChromaDB search and a section-heading index, reranked by a cross-encoder.
+- **LLM Integration**: Azure OpenAI (`gpt-5-mini`) for sorting questions, rewriting queries and writing answers.
 
 ---
 
@@ -31,6 +31,7 @@ A FastAPI-based backend for a Retrieval-Augmented Generation (RAG) chatbot focus
 │   ├── db/                    # Database utilities
 │   ├── core/                  # Security, config
 │   └── utils/                 # Utility functions
+├── tests/                     # Unit tests
 ├── chroma_db/                 # Chroma vector store (ignored by git)
 ├── requirements.txt           # Python dependencies
 └── .gitignore
@@ -43,7 +44,7 @@ A FastAPI-based backend for a Retrieval-Augmented Generation (RAG) chatbot focus
 1. **Clone the repository**
    ```bash
    git clone <repo-url>
-   cd indian-rag-api
+   cd Nyaya-Sahayak/backend
    ```
 
 2. **Create a virtual environment**
@@ -55,13 +56,21 @@ A FastAPI-based backend for a Retrieval-Augmented Generation (RAG) chatbot focus
 3. **Install dependencies**
    ```bash
    pip install -r requirements.txt
+   pip install langchain-chroma langchain-huggingface redis rank-bm25 langgraph
    ```
 
 4. **Set up environment variables**
 
-   Create a `.env` file in the root directory and add your Google API key:
+   Create a `.env` file:
    ```
-   GOOGLE_API_KEY=your-google-api-key
+   AZURE_OPENAI_ENDPOINT=https://your-resource.services.ai.azure.com
+   AZURE_AI_API_KEY=your-azure-ai-api-key
+   AZURE_AI_DEPLOYMENT=gpt-5-mini
+   AZURE_OPENAI_API_VERSION=2024-10-21
+   MONGODB_URI=mongodb://localhost:27017
+   MONGODB_DB=nyaya_sahayak
+   REDIS_URL=redis://localhost:6379/0
+   JWT_SECRET_KEY=change-this
    ```
 
 ---
@@ -121,14 +130,16 @@ The API will be available at [http://localhost:8000](http://localhost:8000).
 ## RAG System
 
 - **Vector Store**: Uses ChromaDB (`chroma_db/` directory) for storing and retrieving document embeddings.
-- **LLM**: Google Gemini (via `langchain-google-genai`).
+- **Workflow**: LangGraph sorts the question, rewrites it, retrieves, reranks, retries once if nothing passes, and answers.
+- **LLM**: Azure OpenAI (via `langchain-openai`).
 - **Embeddings**: Sentence Transformers (`all-MiniLM-L6-v2`).
-- **Retrieval**: Context-aware, history-augmented question answering.
+- **Retrieval**: `app/services/provision_index.py` adds the Act title and section heading to each chunk and searches the headings. See [PROJECT_DOCUMENTATION.md](../PROJECT_DOCUMENTATION.md#7-retrieval-pipeline--how-accuracy-is-increased).
 
 ---
 
 ## Development
 
+- Run the unit tests from `backend/` with `python -m pytest tests`.
 - Linting, formatting, and type checking are recommended for contributions.
 - The `.gitignore` is set up for Python, FastAPI, and common IDEs.
 

@@ -14,8 +14,8 @@
 ## 2. What Nyaya Sahayak Does
 
 - **Intent-Aware Legal Routing (LangGraph)**: Distinguishes between greetings, non-legal/off-topic queries (strictly declined), vague queries (asks targeted clarification), and real legal questions/scenarios.
-- **Casual-to-Statutory Query Translation**: Converts everyday language (e.g., *"someone stole my bike"*, *"cheque bounced"*) into formal Indian statutory search terms before retrieval.
-- **Hybrid + Reranked Statutory Retrieval**: Combines lexical **BM25** (exact section/article numbers) and **Dense Vector Search** (semantic meaning), then re-scores with a **Cross-Encoder** to keep only the top-5 most relevant chunks.
+- **Casual-to-Statutory Query Translation**: Converts everyday language (e.g., *"someone stole my bike"*, *"cheque bounced"*) into short statutory search terms before retrieval, without naming the repealed criminal codes.
+- **Provision-Aware Hybrid Retrieval**: Combines **BM25** (exact words and section numbers), **dense vector search** (meaning) and a **section-heading index**, then re-scores all candidates with a **Cross-Encoder** and keeps the top 5.
 - **Multi-User Conversational Workspace**: Full JWT authentication, MongoDB persistence for users/conversations/messages/sources, Redis caching & isolated per-session memory, and automatic LLM-generated conversation titles.
 
 ---
@@ -30,8 +30,9 @@ flowchart TD
     RC -->|Hit| API
     RC -->|Miss| CL[Intent Classifier & Query Rewriter - Azure OpenAI gpt-5-mini]
     CL -->|greeting / vague / irrelevant| API
-    CL -->|legal| HYB[Hybrid EnsembleRetriever RRF - Top 15]
-    HYB --> BM25[BM25Retriever - rank_bm25]
+    CL -->|legal| HYB[Provision-Aware Hybrid Search - union of 3 x top 15]
+    HYB --> BM25[BM25 over headed chunks - rank_bm25]
+    HYB --> HEAD[Section-heading index - all-MiniLM-L6-v2]
     HYB --> VEC[Dense ChromaDB - all-MiniLM-L6-v2]
     HYB --> CE[CrossEncoder Reranker - ms-marco-MiniLM-L-6-v2 - Top 5]
     CE -->|No relevant chunks & retry < 1| RW[Query Rewriter] --> HYB
@@ -43,9 +44,10 @@ flowchart TD
 | :--- | :--- | :--- |
 | **LLM** | Azure OpenAI (`gpt-5-mini`, API `2024-10-21`) | Intent classification, query rewriting, title generation, grounded answer synthesis |
 | **Orchestration** | LangGraph (`StateGraph`) + LangChain | Stateful Adaptive RAG workflow with conditional routing and retry loop |
-| **Sparse Search** | `BM25Retriever` (`rank-bm25`) | Exact lexical matching for section numbers (`Section 138`, `Article 320`) and Act titles |
+| **Sparse Search** | `BM25Okapi` (`rank-bm25`) over headed chunks, word tokens | Exact lexical matching for section numbers (`Section 138`, `Article 320`) and Act titles |
 | **Dense Embeddings** | `sentence-transformers/all-MiniLM-L6-v2` (384-dim) | Semantic similarity search over English & Hindi legal text |
-| **Reranker** | `CrossEncoder` (`cross-encoder/ms-marco-MiniLM-L-6-v2`) | Joint `[query, chunk]` precision scoring (top-15 → top-5) |
+| **Heading Search** | `ProvisionIndex` (`all-MiniLM-L6-v2`, ~32,900 headings) | Finds a provision through its own section heading |
+| **Reranker** | `CrossEncoder` (`cross-encoder/ms-marco-MiniLM-L-6-v2`) | Joint `[query, headed chunk]` scoring (up to 45 candidates → top 5) |
 | **Vector Database** | ChromaDB (`indian_law_acts` collection) | Persistent HNSW + SQLite vector & metadata storage |
 | **Cache & Session** | Redis 7 (`redis:7-alpine`) | 1h query cache, 24h per-conversation history, retry metrics |
 | **Primary Database** | MongoDB 7.0 (`Motor` async driver) | Users, conversations, messages, and retrieved source documents |
@@ -74,7 +76,11 @@ flowchart TD
   - `ThreadPoolExecutor(max_workers=4)` for non-blocking RAG execution.
   - Token-level streaming (`re.findall(r'\S+[ \t]*|\n+', answer)`) preserving all Markdown newlines.
 - **`services/retrieval_service.py`**:
-  - Core **LangGraph + Hybrid Search + CrossEncoder + Redis** engine (`ConversationalRAGSystem`).
+  - Core **LangGraph + Provision-Aware Search + CrossEncoder + Redis** engine (`ConversationalRAGSystem`).
+  - Reads chunks from ChromaDB in pages of 5,000, because SQLite limits the number of variables in one query (about 32,000).
+- **`services/provision_index.py`**:
+  - `ProvisionIndex` recovers the Act title and section headings from the stored chunks, builds BM25 over headed chunks, and searches the headings.
+  - `HeadingVectorCache` saves heading embeddings in `chroma_db/heading_index.npz`, so only new headings are embedded after an upload.
   - `generate_title()` creates concise 3–5 word legal session titles.
 
 ### 4.2 Frontend (`frontend/src/`)
@@ -156,15 +162,44 @@ Standard naive RAG (embedding a raw user question and stuffing top-k vector resu
 **How Nyaya Sahayak solves all three:**
 1. **Intent Classification & Legal Query Expansion (`classify_and_rewrite`)**:
    - Filters out greetings, vague queries (asks clarification), and off-topic queries before touching the vector store.
-   - Translates casual legal scenarios into formal Indian statutory terminology using conversation history.
-2. **Hybrid Search with Reciprocal Rank Fusion (`EnsembleRetriever`)**:
-   - **`BM25Retriever` (`weight = 0.4`, `k = 15`)** ensures exact matches on section numbers, article numbers, and Act names.
-   - **Dense ChromaDB (`weight = 0.6`, `k = 15`)** captures semantic intent.
-   - RRF merges both ranked lists into **top-15** candidate chunks.
-3. **Cross-Encoder Reranking (`CrossEncoder`)**:
-   - `cross-encoder/ms-marco-MiniLM-L-6-v2` scores every `[query, chunk]` pair jointly in transformer attention layers (far higher precision than bi-encoder cosine similarity).
-   - Keeps only the **top-5** chunks with sigmoid score `>= 0.08`.
-4. **Automatic Retry Loop**:
+   - Rewrites casual scenarios as 8–25 words the section itself is likely to contain, using conversation history.
+   - The prompt forbids naming the repealed IPC, CrPC and Indian Evidence Act and forbids guessed section numbers. A first question that already gives a section number is searched as typed.
+2. **Provision Headers and Heading Index (`services/provision_index.py`)**:
+   - Each chunk is given a header, `Act title | Section N. Heading`, seen by BM25, the reranker and the answer generator. The stored chunk vectors do not change, so the corpus is not re-embedded.
+   - Section headings are embedded as a separate index (about 32,900 short strings).
+   - **First start:** embedding the headings takes several minutes on a CPU. It runs in the background, and search uses BM25 and dense results until it is ready. Later starts load `chroma_db/heading_index.npz`.
+3. **Three-Way Hybrid Search**:
+   - BM25, dense ChromaDB and the heading index each return `k = 15`. Their **full union** (at most 45 chunks) goes to the reranker.
+   - The earlier design fused BM25 (0.4) and dense (0.6) by RRF and cut the list at 15. With those values both retrievers can contribute only if the BM25 weight is between 0.449 and 0.551, so BM25 had almost no effect.
+4. **Cross-Encoder Reranking (`CrossEncoder`)**:
+   - `cross-encoder/ms-marco-MiniLM-L-6-v2` scores each `[query, headed chunk]` pair.
+   - Keeps the **top 5** chunks with sigmoid score `>= 0.08`.
+5. **Automatic Retry Loop**:
    - If zero chunks pass the Cross-Encoder threshold, `rewrite_query` broadens the statutory keywords and retries retrieval once before returning a strict *"not found"* message.
-5. **Strict Grounded Generation**:
+6. **Strict Grounded Generation**:
    - `gpt-5-mini` is instructed to answer **exclusively** from the top-5 reranked chunks, cite `(<Act Name> — <Section/Article>)`, attach `(Source: <filename>, Chunk #<chunk_id>)`, and never fall back on pretraining memory.
+
+---
+
+## 8. Evaluation
+
+The benchmark has 240 questions with known governing sections: 120 everyday, 60 that cite a section number and 60 student-style.
+
+| Correct Act and section named (120 everyday questions) | Result |
+| :--- | :--- |
+| `gpt-5-mini` without retrieval | 32 (26.7%) |
+| Baseline pipeline (RRF 0.4/0.6, cut at 15) | 45 (37.5%) |
+| Provision-aware pipeline, offline evaluation | 93 (77.5%) |
+| Provision-aware pipeline, application code | 90 (75.0%) |
+
+- The gold section reaches the generator for 77.5% of everyday questions, against 55.8% for the baseline.
+- The baseline rewriter named repealed criminal codes in all 60 criminal-law questions it processed. The current one named them in none.
+- The application run used the real LangGraph workflow outside Docker, without Redis or MongoDB. Median time per question was about 22 s with five questions running at once on a laptop CPU.
+
+**Known limits**
+- The questions and labels have not been reviewed by a lawyer.
+- Azure's content filter blocked 5 of the 120 questions in the application run, mostly on sexual offences. The user sees an error message.
+- The cleaning step drops sub-section numbers such as `(1)`. Restoring them means extracting and indexing the corpus again.
+- Hindi retrieval has not been evaluated.
+
+Unit tests for the provision index are in `backend/tests/`. The benchmark and evaluation scripts are not in this repository yet.

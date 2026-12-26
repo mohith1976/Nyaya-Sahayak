@@ -8,9 +8,10 @@
 
 ## ✨ Key Features & Architecture
 
-- **LangGraph Adaptive RAG**: Stateful workflow (`check_cache` → `classify_and_rewrite` → `retrieve` → `grade_documents` → `rewrite_query` / `generate` / `not_found` → `save_cache`) that classifies intent (`greeting`, `vague`, `irrelevant`, `legal`), asks clarification for vague queries, strictly declines off-topic queries, and expands casual legal scenarios into formal statutory terms.
-- **Hybrid Search (BM25 + Dense RRF)**: Combines **`BM25Retriever`** (`rank_bm25`, `weight=0.4`, `k=15` for exact section/article numbers) and **Dense `ChromaDB`** (`all-MiniLM-L6-v2`, `weight=0.6`, `k=15` for semantic intent) via `EnsembleRetriever` (Reciprocal Rank Fusion) to fetch the **top-15** candidates.
-- **Cross-Encoder Reranker**: Re-scores the top-15 hybrid chunks using **`cross-encoder/ms-marco-MiniLM-L-6-v2`** down to the **top-5** highest-precision chunks before LLM synthesis.
+- **LangGraph Adaptive RAG**: Stateful workflow (`check_cache` → `classify_and_rewrite` → `retrieve` → `grade_documents` → `rewrite_query` / `generate` / `not_found` → `save_cache`) that classifies intent (`greeting`, `vague`, `irrelevant`, `legal`), asks clarification for vague queries, strictly declines off-topic queries, and turns casual legal scenarios into statutory search terms.
+- **Provision-Aware Hybrid Search**: Takes the top 15 results from each of three retrievers: **BM25** (`rank_bm25`, over chunks that carry their Act title and section heading), **dense ChromaDB** (`all-MiniLM-L6-v2`), and a **section-heading index**. Their full union goes to the reranker, with no fusion cut-off.
+- **Cross-Encoder Reranker**: Re-scores every candidate with **`cross-encoder/ms-marco-MiniLM-L-6-v2`** and keeps the **top 5** above a 0.08 threshold.
+- **Current-Law Query Rewriting**: Turns everyday language into short statutory search terms. The rewriter is told never to name the repealed IPC, CrPC or Indian Evidence Act, and a first question that already gives a section number is searched as typed.
 - **Strict Grounding & Traceable Citations**: Powered by **Azure OpenAI (`gpt-5-mini`)**, answering exclusively from retrieved statutory context with exact Act/Section citations, inline **`filename` + `Chunk #`** tags, and a **Sources Retrieved** summary.
 - **Redis Caching & Session Memory**: Caches responses (`1h` TTL), isolates per-conversation history (`24h` TTL), and tracks query rewrite retries.
 - **Full-Stack Legal Workspace**: React + TypeScript + Tailwind/Shadcn UI with JWT authentication, Markdown rendering, **Covered Topics** banner, LLM auto-generated conversation titles, and a visual **Knowledge Base Pipeline (`/pipeline`)** page to download Acts, run OCR/chunking/indexing, or **Upload & Auto-Index custom PDFs** with live logs and BM25 hot-reload.
@@ -88,6 +89,10 @@ Copy-Item .\vector-store\vector_store_creation\chroma_db .\backend\chroma_db -Re
 docker compose up -d --build
 ```
 
+On the first start, the backend embeds about 32,900 section headings in the background, which takes several minutes on a CPU. The app works meanwhile, using BM25 and dense search. The result is saved in `backend/chroma_db/heading_index.npz` and reused on later starts.
+
+When you upgrade from an older version, clear cached answers with `docker compose exec redis redis-cli FLUSHALL`.
+
 ### 4. Access & Verify
 - **Frontend UI**: http://localhost:3000
 - **Knowledge Base Pipeline UI**: http://localhost:3000/pipeline *(run Download / Preprocess / Index or Upload & Auto-Index custom PDFs visually)*
@@ -115,6 +120,21 @@ Nyaya-Sahayak/
 ```
 
 ---
+
+## 📊 Evaluation
+
+| Correct Act and section named (120 everyday questions) | Result |
+| :--- | :--- |
+| `gpt-5-mini` without retrieval | 32 (26.7%) |
+| Baseline pipeline (RRF 0.4/0.6, cut at 15) | 45 (37.5%) |
+| Provision-aware pipeline, offline evaluation | 93 (77.5%) |
+| Provision-aware pipeline, application code | 90 (75.0%) |
+
+The questions and gold sections have not been reviewed by a lawyer. Details and known limits are in [Section 8 of the project documentation](PROJECT_DOCUMENTATION.md#8-evaluation).
+
+```bash
+cd backend && python -m pytest tests   # unit tests for the provision index
+```
 
 ## 📄 License & Acknowledgments
 - **MIT License**

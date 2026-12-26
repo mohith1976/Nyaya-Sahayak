@@ -29,6 +29,14 @@ vector-store/**/processed_documents_acts.json
 vector-store/**/processing_progress_acts.json
 vector-store/**/flagship_docs.json
 **/chroma_db/
+vector-store/**/_single_upload.json
+
+# Unpublished paper, benchmark and evaluation output (local only)
+paper/
+*.docx
+
+# Test cache
+.pytest_cache/
 vector-store/**/*.log
 
 # Logs and temporary files

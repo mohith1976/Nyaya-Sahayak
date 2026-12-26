@@ -3,13 +3,13 @@ import json
 import logging
 import math
 import os
+import re
+import threading
 from typing import Any, Dict, List, Literal, Optional, TypedDict
 
 import redis
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
-from langchain_classic.retrievers import EnsembleRetriever
-from langchain_community.retrievers import BM25Retriever
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
@@ -18,9 +18,18 @@ from langchain_openai import AzureChatOpenAI
 from langgraph.graph import END, StateGraph
 from sentence_transformers import CrossEncoder
 
+from app.services.provision_index import HeadingVectorCache, ProvisionIndex, with_header
+
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+RETRIEVER_K = 15  # candidates taken from each retriever
+RERANK_TOP_N = 5
+RERANK_THRESHOLD = 0.08
+
+# "section 138", "Article 21A", "s. 303", "u/s 420"
+SECTION_REFERENCE = re.compile(r"\b(?:sections?|articles?|sec\.?|s\.|u/s)\s*\d+", re.IGNORECASE)
 
 
 class RAGState(TypedDict):
@@ -55,11 +64,11 @@ class ConversationalRAGSystem:
             embedding_function=self.embeddings,
             collection_name="indian_law_acts",
         )
-        self.dense_retriever = self.vector_store.as_retriever(
-            search_type="similarity",
-            search_kwargs={"k": 15},
+        self.heading_cache = HeadingVectorCache(
+            os.path.join(os.path.abspath(chroma_db_path), "heading_index.npz"),
+            self.embeddings.embed_documents,
         )
-        self.retriever = self._init_hybrid_retriever()
+        self.provisions = self._init_provision_index()
         self.reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2", max_length=512)
 
         self.llm = AzureChatOpenAI(
@@ -73,32 +82,45 @@ class ConversationalRAGSystem:
         self.chat_history: List[Any] = []
         self.graph = self._build_graph()
 
-    def _init_hybrid_retriever(self):
-        """Build Hybrid Retriever (BM25 + Dense ChromaDB via Reciprocal Rank Fusion)."""
-        try:
-            raw = self.vector_store.get(include=["documents", "metadatas"])
+    def _load_all_chunks(self, batch_size: int = 5000) -> List[Document]:
+        """Read every chunk in pages. One get() for the full collection exceeds
+        SQLite's limit on variables per query once there are more than ~32,000 chunks."""
+        docs: List[Document] = []
+        while True:
+            raw = self.vector_store.get(include=["documents", "metadatas"], limit=batch_size, offset=len(docs))
             texts = raw.get("documents") or []
             metas = raw.get("metadatas") or [{} for _ in texts]
-            if not texts:
-                logger.warning("ChromaDB empty; falling back to dense retriever only.")
-                return self.dense_retriever
+            docs.extend(Document(page_content=t or "", metadata=dict(m or {})) for t, m in zip(texts, metas))
+            if len(texts) < batch_size:
+                return docs
 
-            bm25_docs = [Document(page_content=t, metadata=m or {}) for t, m in zip(texts, metas)]
-            bm25_retriever = BM25Retriever.from_documents(bm25_docs)
-            bm25_retriever.k = 15
-
-            logger.info("Initialized Hybrid EnsembleRetriever (BM25 + Dense) over %d chunks.", len(bm25_docs))
-            return EnsembleRetriever(
-                retrievers=[bm25_retriever, self.dense_retriever],
-                weights=[0.4, 0.6],
-            )
+    def _init_provision_index(self) -> Optional[ProvisionIndex]:
+        """Build headed BM25 now; embed section headings in the background."""
+        try:
+            docs = self._load_all_chunks()
+            if not docs:
+                logger.warning("ChromaDB empty; using dense retrieval only.")
+                return None
+            index = ProvisionIndex(docs)
         except Exception as e:
-            logger.warning("Hybrid retriever init failed (%s); falling back to dense retriever.", e)
-            return self.dense_retriever
+            logger.error("Provision index init failed (%s); using dense retrieval only.", e)
+            return None
+
+        logger.info("Provision index: %d chunks, %d section headings.", len(index.docs), len(index.heading_texts))
+        # The first run embeds every heading, which takes minutes on a CPU. Until it
+        # finishes, search() works with BM25 and dense results only.
+        threading.Thread(target=self._attach_headings, args=(index,), daemon=True).start()
+        return index
+
+    def _attach_headings(self, index: ProvisionIndex) -> None:
+        try:
+            self.heading_cache.attach(index)
+        except Exception as e:
+            logger.warning("Heading index unavailable: %s", e)
 
     def refresh_indexes(self) -> None:
-        """Refresh BM25 + Hybrid retriever over ChromaDB without reloading heavy models."""
-        self.retriever = self._init_hybrid_retriever()
+        """Rebuild the provision index over ChromaDB without reloading heavy models."""
+        self.provisions = self._init_provision_index()
 
     def _init_redis(self) -> Optional[redis.Redis]:
         """Initialize Redis client for response caching, session history, and retry tracking."""
@@ -207,7 +229,10 @@ Classification rules:
 2. "irrelevant": Non-legal topics (programming, reverse engineering, math, general trivia, recipes, etc.) OR unlawful requests (how to commit a crime, evade law).
 3. "vague": Legal-sounding but too underspecified to search statutes (e.g., "help me with a case", "what section applies?", "tell me about law", "my friend did something wrong"). Provide a concise, helpful "clarification_question" asking what specific issue, offence, right, or Act they mean.
 4. "legal": Any genuine Indian legal question, constitutional question, or real-life legal scenario (even in casual language, e.g., "someone stole my bike, what case can I file?" or "police refused my FIR").
-   - For "legal", rewrite "standalone_query" into a rich, formal Indian statutory search query using Indian legal terminology (e.g., map "bike stolen by friend" -> "theft movable property dishonestly taking without consent punishment Bharatiya Nyaya Sanhita Section 303 FIR cognizable offence Bharatiya Nagarik Suraksha Sanhita").
+   - For "legal", write "standalone_query" as a short search query of 8 to 25 words that the relevant section itself is likely to contain: the offence, right, duty or remedy in the words a statute would use (e.g., "someone stole my bike" -> "whoever dishonestly takes movable property out of the possession of any person without consent commits theft punishment").
+   - Do not write a section or article number unless the user gave it.
+   - Never name the Indian Penal Code (IPC), the Code of Criminal Procedure (CrPC) or the Indian Evidence Act. They were repealed on 1 July 2024 and are not in the index.
+   - Do not add facts the user did not state. If the user names an Act, keep its name.
    - If the latest message is a follow-up referencing chat history, resolve pronouns/context into a self-contained legal query.""",
             ),
             MessagesPlaceholder("chat_history"),
@@ -237,9 +262,15 @@ Classification rules:
         if intent not in ("greeting", "irrelevant", "vague", "legal"):
             intent = "legal"
 
+        standalone_query = parsed.get("standalone_query") or state["question"]
+        # A first message that already gives a section number is the best query as it is.
+        # In a follow-up the number may depend on earlier turns, so the rewrite is kept.
+        if not state["chat_history"] and SECTION_REFERENCE.search(state["question"]):
+            standalone_query = state["question"]
+
         updates: Dict[str, Any] = {
             "intent": intent,
-            "standalone_query": parsed.get("standalone_query") or state["question"],
+            "standalone_query": standalone_query,
             "clarification_question": parsed.get("clarification_question", ""),
         }
 
@@ -262,17 +293,20 @@ Classification rules:
 
     def _retrieve_node(self, state: RAGState) -> Dict[str, Any]:
         query = state.get("standalone_query") or state["question"]
-        docs = self.retriever.invoke(query)[:15]
+        query_vector = self.embeddings.embed_query(query)
+        docs = self.vector_store.similarity_search_by_vector(query_vector, k=RETRIEVER_K)
+        if self.provisions is not None:
+            docs = self.provisions.search(query, docs, query_vector, k=RETRIEVER_K)
         return {"documents": docs}
 
     def _grade_documents_node(self, state: RAGState) -> Dict[str, Any]:
-        """Re-score top-15 hybrid chunks with CrossEncoder and keep top-5 above threshold."""
+        """Re-score every candidate with CrossEncoder and keep the top 5 above threshold."""
         docs = state.get("documents", [])
         if not docs:
             return {"graded_documents": []}
 
         query = state.get("standalone_query") or state["question"]
-        pairs = [[query, doc.page_content] for doc in docs]
+        pairs = [[query, with_header(doc)] for doc in docs]
         raw_scores = self.reranker.predict(pairs)
 
         scored = []
@@ -281,9 +315,9 @@ Classification rules:
             scored.append((doc, prob))
 
         scored.sort(key=lambda x: x[1], reverse=True)
-        top_5 = [doc for doc, score in scored[:5] if score >= 0.08]
+        top_5 = [doc for doc, score in scored[:RERANK_TOP_N] if score >= RERANK_THRESHOLD]
         logger.info(
-            "CrossEncoder reranked %d hybrid docs -> %d kept (top score=%.4f).",
+            "CrossEncoder reranked %d candidates -> %d kept (top score=%.4f).",
             len(docs),
             len(top_5),
             scored[0][1] if scored else 0.0,
@@ -297,7 +331,8 @@ Classification rules:
             (
                 "system",
                 """The previous statutory search query did not retrieve relevant Indian law sections.
-Rephrase and broaden the search query using formal Indian statutory keywords (e.g., Act names, legal terms like theft, cognizable offence, fundamental right, compensation, contract, etc.).
+Rephrase and broaden the search query using formal Indian statutory keywords (e.g., legal terms like theft, cognizable offence, fundamental right, compensation, contract, etc.).
+Never name the Indian Penal Code, the Code of Criminal Procedure or the Indian Evidence Act, which are repealed and not in the index. Do not guess section numbers.
 Return ONLY the improved search query string.""",
             ),
             (
@@ -323,7 +358,7 @@ Return ONLY the improved search query string.""",
             fname = d.metadata.get("filename", d.metadata.get("source", "Indian Statute"))
             chunk_id = d.metadata.get("chunk_id", "N/A")
             total_chunks = d.metadata.get("total_chunks", "?")
-            context_blocks.append(f"[Document: {fname} | Chunk #{chunk_id}/{total_chunks}]\n{d.page_content}")
+            context_blocks.append(f"[Document: {fname} | Chunk #{chunk_id}/{total_chunks}]\n{with_header(d)}")
         context_text = "\n\n---\n\n".join(context_blocks)
 
         qa_system_prompt = """You are Nyaya Sahayak, a production-grade AI legal research assistant for Indian lawyers, law students, and citizens.
