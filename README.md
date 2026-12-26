@@ -136,7 +136,4 @@ The questions and gold sections have not been reviewed by a lawyer. Details and 
 cd backend && python -m pytest tests   # unit tests for the provision index
 ```
 
-## 📄 License & Acknowledgments
-- **MIT License**
-- Originally forked from [`pankil-soni/india-law-ai-rag`](https://github.com/pankil-soni/india-law-ai-rag) and extensively upgraded for **Nyaya Sahayak**.
-- Legislative corpus sourced from **India Code (`indiacode.gov.in`)**.
+
