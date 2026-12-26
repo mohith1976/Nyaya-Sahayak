@@ -20,3 +20,7 @@ dist/
 build/
 *.egg-info/
 .DS_Store
+
+# Mounted by docker-compose, so it is not needed in the image
+chroma_db/
+tests/
